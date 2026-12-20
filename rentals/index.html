@@ -73,7 +73,25 @@
     a.map-link:hover { text-decoration: underline; }
     .pager-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 16px; background: var(--card-alt); border-top: 1px solid var(--border); font-size: 12px; }
     .empty { padding: 36px; text-align: center; color: var(--muted); display: none; }
+    .map-card { padding: 12px 14px; }
+    .map-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 10px; font-size: 12px; }
+    .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+    .leg-item { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
+    .leg-dot { width: 11px; height: 11px; border-radius: 50%; display: inline-block; border: 1.5px solid #fff; box-shadow: 0 0 2px rgba(0,0,0,0.35); }
+    #amapContainer { width: 100%; height: 470px; border-radius: 10px; border: 1px solid var(--border); overflow: hidden; background: var(--card-alt); transition: height 0.2s; }
+    #amapContainer.tall { height: 680px; }
+    #amapContainer.collapsed { display: none; }
+    .iw-card { color: #0f172a; font-size: 12.5px; line-height: 1.5; min-width: 235px; max-width: 315px; padding: 2px 4px; }
+    .iw-title { font-size: 14px; font-weight: 700; margin-bottom: 4px; color: #0f172a; }
+    .iw-meta { color: #475569; font-size: 12px; margin-bottom: 3px; }
+    .iw-price { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; padding: 4px 7px; border-radius: 5px; font-size: 12px; font-weight: 600; margin: 5px 0; }
+    .iw-actions { margin-top: 7px; padding-top: 6px; border-top: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; }
+    .iw-link { color: #2563eb; font-weight: 600; text-decoration: none; }
+    .iw-link:hover { text-decoration: underline; }
+    .focus-btn { background: none; border: none; padding: 0; color: var(--link); font-size: 12px; font-weight: 600; cursor: pointer; margin-right: 8px; }
+    .focus-btn:hover { text-decoration: underline; }
   </style>
+  <script src="https://webapi.amap.com/maps?v=2.0&key=7dd6e2ee7dbb3e068bc81b0203d07597"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -139,6 +157,28 @@
           <span id="resultCount" class="mono muted"></span>
         </div>
       </div>
+    </div>
+
+    <div class="card map-card" id="mapSection">
+      <div class="map-toolbar">
+        <div class="legend">
+          <strong style="color:var(--text);">高德地图实时标绘：</strong>
+          <span class="leg-item"><span class="leg-dot" style="background:#ef4444;border-radius:2px;"></span>日月光总部</span>
+          <span class="leg-item"><span class="leg-dot" style="background:#16a34a;"></span>A级·已核实&lt;2000元</span>
+          <span class="leg-item"><span class="leg-dot" style="background:#2563eb;"></span>B级·本地直租/村宅公寓</span>
+          <span class="leg-item"><span class="leg-dot" style="background:#0891b2;"></span>B级·公寓酒店/品牌公寓</span>
+          <span class="leg-item"><span class="leg-dot" style="background:#7c3aed;"></span>住宅小区载体/民宿备查</span>
+          <span class="leg-item"><span class="leg-dot" style="background:#d97706;"></span>C级/其他</span>
+          <span id="mapPlotCount" class="mono muted"></span>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button id="fitHqBtn" type="button" class="btn">回到总部视野</button>
+          <button id="fitAllBtn" type="button" class="btn">适应当前筛选范围</button>
+          <button id="tallMapBtn" type="button" class="btn">放大地图高度</button>
+          <button id="toggleMapBtn" type="button" class="btn">收起地图</button>
+        </div>
+      </div>
+      <div id="amapContainer"></div>
     </div>
 
     <div class="card" style="padding:0;overflow:hidden;">
@@ -325,6 +365,7 @@
       const tbody = document.getElementById("tableBody");
       const empty = document.getElementById("emptyState");
       const pagerBar = document.getElementById("pagerBar");
+      if (typeof syncMapMarkers === "function") syncMapMarkers();
       if (currentFiltered.length === 0) {
         tbody.innerHTML = ""; empty.style.display = "block"; pagerBar.style.display = "none"; return;
       }
@@ -348,7 +389,7 @@
           <td style="white-space:nowrap;">${distHtml}</td>
           <td style="font-weight:600;">${esc(item.price)}</td>
           <td class="muted">${esc(item.reason)}</td>
-          <td>${telHtml}${item.loc ? `<div style="margin-top:5px;"><a href="${amapUrl}" target="_blank" rel="noopener noreferrer" class="map-link">高德地图定位 ↗</a></div>` : ""}</td>
+          <td>${telHtml}${item.loc ? `<div style="margin-top:5px;"><button type="button" class="focus-btn" data-focus-id="${esc(item.id)}">地图聚焦 📍</button><a href="${amapUrl}" target="_blank" rel="noopener noreferrer" class="map-link">高德导航 ↗</a></div>` : ""}</td>
         </tr>`;
       }).join("");
     }
@@ -378,7 +419,187 @@
       });
     });
 
-    document.getElementById("themeBtn").addEventListener("click", () => { document.documentElement.classList.toggle("dark"); });
+    // === High-Performance AMap JS API 2.0 MassMarks Integration ===
+    const HQ_LNG_LAT = [121.630622, 31.212905];
+    let amap = null;
+    let massLayer = null;
+    let infoWin = null;
+    const itemById = new Map(ITEMS.map(x => [x.id, x]));
+
+    function svgPinDataUrl(fill, size = 18) {
+      const r = Math.round(size / 2) - 2;
+      const c = Math.round(size / 2);
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><circle cx="${c}" cy="${c}" r="${r}" fill="${fill}" stroke="#ffffff" stroke-width="2"/></svg>`;
+      return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+    }
+
+    function rentalStyleIdx(x) {
+      if (x.grade === "A" || x.grade === "A_COMM") return 0; // Emerald
+      if (x.grade === "B" && x.sc_i === 2) return 1;        // Royal Blue (本地直租/村宅)
+      if (x.grade === "B") return 2;                        // Cyan (公寓酒店/品牌)
+      if (x.grade === "CARRIER" || x.grade === "HOTEL_LOW") return 3; // Purple
+      return 4;                                             // Amber/Slate
+    }
+
+    function buildInfoWindowHtml(x) {
+      const amapUrl = `https://uri.amap.com/marker?position=${encodeURIComponent(x.loc)}&name=${encodeURIComponent(x.name)}`;
+      const distLine = x.bike_m !== null
+        ? `实测骑行 <strong>${fmtKm(x.bike_m)} · 约 ${x.bike_min} 分</strong>（直线 ${fmtKm(x.d_hq)}）`
+        : `直线距离 <strong>${fmtKm(x.d_hq)}</strong>`;
+      return `<div class="iw-card">
+        <div class="iw-title">${esc(x.name)}</div>
+        <div class="iw-meta"><strong>${esc(x.grade)} · ${esc(x.subcat)}</strong> · 标签 <code>${esc(x.keytag)}</code></div>
+        <div class="iw-meta">${distLine}</div>
+        <div class="iw-price">${esc(x.price)}</div>
+        <div class="iw-meta">地址：${esc(x.address)}</div>
+        ${x.reason ? `<div class="iw-meta" style="color:#64748b;">说明：${esc(x.reason)}</div>` : ""}
+        <div class="iw-actions">
+          <span>${x.tel ? `电话：<a href="tel:${esc(x.tel.split(';')[0])}" class="iw-link">${esc(x.tel.split(';')[0])}</a>` : `<span style="color:#94a3b8;">无登记电话</span>`}</span>
+          <a href="${amapUrl}" target="_blank" rel="noopener noreferrer" class="iw-link">高德App导航 ↗</a>
+        </div>
+      </div>`;
+    }
+
+    function openItemOnMap(x, zoomIn = false) {
+      if (!amap || !x || !x.loc) return;
+      const [lng, lat] = x.loc.split(",").map(Number);
+      if (!lng || !lat) return;
+      const mapEl = document.getElementById("amapContainer");
+      if (mapEl.classList.contains("collapsed")) {
+        mapEl.classList.remove("collapsed");
+        document.getElementById("toggleMapBtn").textContent = "收起地图";
+      }
+      if (zoomIn) {
+        amap.setZoomAndCenter(16, [lng, lat]);
+        document.getElementById("mapSection").scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+      infoWin.setContent(buildInfoWindowHtml(x));
+      infoWin.open(amap, [lng, lat]);
+    }
+
+    function initAMap() {
+      if (typeof window.AMap === "undefined") {
+        document.getElementById("mapPlotCount").textContent = "（高德地图 SDK 加载受限，列表筛选功能仍可正常使用）";
+        return;
+      }
+      try {
+        amap = new AMap.Map("amapContainer", {
+          center: HQ_LNG_LAT,
+          zoom: 13,
+          viewMode: "2D",
+          mapStyle: document.documentElement.classList.contains("dark") ? "amap://styles/dark" : "amap://styles/normal"
+        });
+
+        AMap.plugin(["AMap.Scale", "AMap.ToolBar"], () => {
+          amap.addControl(new AMap.Scale());
+          amap.addControl(new AMap.ToolBar({ position: "RB" }));
+        });
+
+        // Distance reference circles (3.5km, 6.5km, 10km)
+        [3500, 6500, 10000].forEach(rad => {
+          new AMap.Circle({
+            map: amap,
+            center: HQ_LNG_LAT,
+            radius: rad,
+            strokeColor: "#2563eb",
+            strokeOpacity: 0.45,
+            strokeWeight: 1.5,
+            strokeStyle: "dashed",
+            fillColor: "#3b82f6",
+            fillOpacity: rad === 3500 ? 0.045 : 0.015,
+            bubble: true
+          });
+        });
+
+        const hqSvg = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 28 28"><circle cx="14" cy="14" r="11" fill="#ef4444" stroke="#ffffff" stroke-width="2.5"/><circle cx="14" cy="14" r="4" fill="#ffffff"/></svg>`);
+        const hqMarker = new AMap.Marker({
+          position: HQ_LNG_LAT,
+          title: "日月光集团(上海)总部（祖冲之路2399号）",
+          icon: new AMap.Icon({ size: new AMap.Size(28, 28), image: hqSvg, imageSize: new AMap.Size(28, 28) }),
+          offset: new AMap.Pixel(-14, -14),
+          zIndex: 300
+        });
+        hqMarker.setMap(amap);
+
+        infoWin = new AMap.InfoWindow({ offset: new AMap.Pixel(0, -10), closeWhenClickMap: true });
+        hqMarker.on("click", () => {
+          infoWin.setContent(`<div class="iw-card"><div class="iw-title">日月光集团(上海)总部（通勤终点）</div><div class="iw-meta">地址：浦东新区张江镇祖冲之路 2399 号</div><div class="iw-meta">图中虚线圆环分别为 3.5km / 6.5km / 10km 半径参考圈</div></div>`);
+          infoWin.open(amap, HQ_LNG_LAT);
+        });
+
+        const styles = [
+          { url: svgPinDataUrl("#16a34a", 21), anchor: new AMap.Pixel(10.5, 10.5), size: new AMap.Size(21, 21), zIndex: 8 },
+          { url: svgPinDataUrl("#2563eb", 18), anchor: new AMap.Pixel(9, 9), size: new AMap.Size(18, 18), zIndex: 6 },
+          { url: svgPinDataUrl("#0891b2", 18), anchor: new AMap.Pixel(9, 9), size: new AMap.Size(18, 18), zIndex: 5 },
+          { url: svgPinDataUrl("#7c3aed", 16), anchor: new AMap.Pixel(8, 8), size: new AMap.Size(16, 16), zIndex: 4 },
+          { url: svgPinDataUrl("#d97706", 15), anchor: new AMap.Pixel(7.5, 7.5), size: new AMap.Size(15, 15), zIndex: 3 }
+        ];
+
+        massLayer = new AMap.MassMarks([], { zIndex: 120, cursor: "pointer", style: styles });
+        massLayer.on("click", e => {
+          const item = itemById.get(e.data.id);
+          if (item) openItemOnMap(item, false);
+        });
+        massLayer.setMap(amap);
+        syncMapMarkers();
+      } catch (err) {
+        console.error("AMap init error:", err);
+      }
+    }
+
+    function syncMapMarkers() {
+      if (!massLayer) return;
+      const pts = [];
+      for (const x of currentFiltered) {
+        if (!x.loc) continue;
+        const [lng, lat] = x.loc.split(",").map(Number);
+        if (!lng || !lat) continue;
+        pts.push({ lnglat: [lng, lat], name: x.name, id: x.id, style: rentalStyleIdx(x) });
+      }
+      massLayer.setData(pts);
+      document.getElementById("mapPlotCount").textContent = "· 已标绘 " + pts.length + " 处";
+    }
+
+    document.getElementById("tableBody").addEventListener("click", e => {
+      const btn = e.target.closest("button[data-focus-id]");
+      if (!btn) return;
+      const item = itemById.get(btn.dataset.focusId);
+      if (item) openItemOnMap(item, true);
+    });
+
+    document.getElementById("fitHqBtn").addEventListener("click", () => {
+      if (amap) amap.setZoomAndCenter(13, HQ_LNG_LAT);
+    });
+    document.getElementById("fitAllBtn").addEventListener("click", () => {
+      if (!amap || currentFiltered.length === 0) return;
+      let minLng = 999, maxLng = -999, minLat = 999, maxLat = -999, cnt = 0;
+      for (const x of currentFiltered) {
+        if (!x.loc) continue;
+        const [lng, lat] = x.loc.split(",").map(Number);
+        if (!lng || !lat) continue;
+        if (lng < minLng) minLng = lng; if (lng > maxLng) maxLng = lng;
+        if (lat < minLat) minLat = lat; if (lat > maxLat) maxLat = lat;
+        cnt++;
+      }
+      if (cnt > 0) amap.setBounds(new AMap.Bounds([minLng, minLat], [maxLng, maxLat]), false, [30, 30, 30, 30]);
+    });
+    document.getElementById("tallMapBtn").addEventListener("click", e => {
+      const el = document.getElementById("amapContainer");
+      el.classList.toggle("tall");
+      e.target.textContent = el.classList.contains("tall") ? "恢复默认高度" : "放大地图高度";
+      if (amap) setTimeout(() => amap.resize(), 220);
+    });
+    document.getElementById("toggleMapBtn").addEventListener("click", e => {
+      const el = document.getElementById("amapContainer");
+      el.classList.toggle("collapsed");
+      e.target.textContent = el.classList.contains("collapsed") ? "展开地图" : "收起地图";
+      if (amap && !el.classList.contains("collapsed")) setTimeout(() => amap.resize(), 100);
+    });
+
+    document.getElementById("themeBtn").addEventListener("click", () => {
+      document.documentElement.classList.toggle("dark");
+      if (amap) amap.setMapStyle(document.documentElement.classList.contains("dark") ? "amap://styles/dark" : "amap://styles/normal");
+    });
 
     document.getElementById("copyCsvBtn").addEventListener("click", async () => {
       const header = ["等级", "细分业态", "POI_ID", "名称", "地址", "直线距离(m)", "实际骑行(m)", "骑行分钟", "月租与状态", "登记电话", "核实说明"].join("\t");
@@ -393,7 +614,7 @@
       setTimeout(() => { btn.textContent = "复制当前筛选全部 TSV"; }, 2200);
     });
 
-    renderAuditBar(); renderTabs(); renderList();
+    renderAuditBar(); renderTabs(); renderList(); initAMap();
   </script>
 </body>
 </html>
