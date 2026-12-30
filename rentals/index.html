@@ -105,25 +105,20 @@
     .map-viewport.tall { height: 760px; }
     .map-viewport.dragging { cursor: grabbing; }
     #tileContainer { position: absolute; inset: 0; pointer-events: none; filter: var(--tile-filter); }
-    #svgOverlay { position: absolute; inset: 0; width: 100%; height: 100%; }
+    #svgOverlay { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
     #labelOverlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-
-    .cell-poly { cursor: pointer; transition: fill 0.12s; }
-    .cell-poly:hover { fill: rgba(249, 115, 22, 0.22) !important; stroke: #ea580c !important; stroke-width: 2px !important; }
-    .rental-marker { cursor: pointer; transition: transform 0.12s; }
 
     .town-badge {
       position: absolute; transform: translate(-50%, -50%);
       background: rgba(76, 29, 149, 0.88); color: #fff; padding: 2px 9px; border-radius: 999px;
       font-size: 12px; font-weight: 700; border: 1.5px solid #fff;
-      box-shadow: 0 2px 5px rgba(0,0,0,0.22); white-space: nowrap; pointer-events: auto; cursor: pointer;
+      box-shadow: 0 2px 5px rgba(0,0,0,0.22); white-space: nowrap; pointer-events: none;
     }
-    .town-badge:hover { background: #6d28d9; transform: translate(-50%, -50%) scale(1.05); }
 
     .comm-lbl {
       position: absolute; transform: translate(-50%, -50%);
       font-size: 11px; font-weight: 600; padding: 1px 4px; border-radius: 4px; white-space: nowrap;
-      text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 4px #fff; pointer-events: auto; cursor: pointer;
+      text-shadow: 0 0 3px #fff, 0 0 3px #fff, 0 0 4px #fff; pointer-events: none;
     }
     html.dark .comm-lbl { text-shadow: 0 0 3px #0f172a, 0 0 4px #0f172a; }
     .comm-lbl.k0 { color: #0369a1; }
@@ -578,6 +573,8 @@
 
     let currentFiltered = [];
     let visibleRentalPins = [];
+    let visibleTownBoxes = [];
+    let visibleCommBoxes = [];
 
     function drawMap() {
       if (document.getElementById("mapPanel").style.display === "none") return;
@@ -634,9 +631,12 @@
           return px.toFixed(1) + "," + py.toFixed(1);
         }).join(" ");
         const isAct = state.cellId === c.id;
+        const isHov = state.hoveredCellId === c.id;
         const isTownAct = state.town !== "all" && c.t === state.town;
         if (isAct) {
           svgParts.push(`<polygon class="cell-poly" data-cid="${c.id}" points="${pts}" fill="rgba(249,115,22,0.28)" stroke="#ea580c" stroke-width="2.6" />`);
+        } else if (isHov) {
+          svgParts.push(`<polygon class="cell-poly" data-cid="${c.id}" points="${pts}" fill="rgba(249,115,22,0.21)" stroke="#ea580c" stroke-width="2.0" />`);
         } else if (c.k === 1) {
           const fill = isTownAct ? "rgba(245,158,11,0.2)" : "rgba(245,158,11,0.09)";
           svgParts.push(`<polygon class="cell-poly" data-cid="${c.id}" points="${pts}" fill="${fill}" stroke="rgba(217,119,6,0.62)" stroke-width="1.25" stroke-dasharray="5,3" />`);
@@ -721,13 +721,17 @@
         boxes.push([sx - 135, sy - 110, sx + 135, sy + 10]);
       }
 
+      visibleTownBoxes = [];
+      visibleCommBoxes = [];
       if (state.layers.town) {
         for (const [tname, tlon, tlat] of MAP_DATA.towns) {
           const [tx, ty] = projectLL(tlon, tlat, m);
           if (tx < 40 || tx > m.W - 40 || ty < 22 || ty > m.H - 22) continue;
+          const bw = tname.length * 6.5 + 18, bh = 14;
           const activeStyle = state.town === tname ? "background:#ea580c;transform:translate(-50%,-50%) scale(1.08);" : "";
           lblParts.push(`<div class="town-badge" data-town="${esc(tname)}" style="left:${tx.toFixed(1)}px;top:${ty.toFixed(1)}px;${activeStyle}">🏛 ${esc(tname)}</div>`);
           boxes.push([tx - 46, ty - 15, tx + 46, ty + 15]);
+          visibleTownBoxes.push([tx - bw, ty - bh, tx + bw, ty + bh, tname]);
         }
       }
 
@@ -750,6 +754,7 @@
             if (collide) continue;
           }
           boxes.push([lx - bw, ly - bh, lx + bw, ly + bh]);
+          visibleCommBoxes.push([lx - bw, ly - bh, lx + bw, ly + bh, c.id]);
           lblParts.push(`<div class="comm-lbl k${c.k} ${isAct ? "active" : ""}" data-cid="${c.id}" style="left:${lx.toFixed(1)}px;top:${ly.toFixed(1)}px;">${esc(txt)}</div>`);
         }
       }
@@ -815,6 +820,7 @@
     }
 
     // Map mouse + touch drag / tap / wheel & pinch zoom
+    // All SVG and label children use pointer-events:none so #mapViewport is ALWAYS the permanent touch target and never detached on drawMap().
     const MIN_ZOOM = 11.0, MAX_ZOOM = 17.2;
     let dragState = null;
     let touchState = null;
@@ -822,6 +828,14 @@
 
     function isMapControlTarget(el) {
       return !!(el && el.closest && (el.closest(".map-controls") || el.closest(".area-card") || el.closest(".map-Popup")));
+    }
+
+    function pickBoxAt(arr, mx, my, pad) {
+      for (let i = arr.length - 1; i >= 0; i--) {
+        const [x1, y1, x2, y2, val] = arr[i];
+        if (mx >= x1 - pad && mx <= x2 + pad && my >= y1 - pad && my <= y2 + pad) return val;
+      }
+      return "";
     }
 
     function pickRentalPinAt(mx, my, minHitR) {
@@ -840,10 +854,37 @@
       return bestId;
     }
 
-    function handleMapTap(clientX, clientY, targetEl, isTouch) {
-      const townEl = targetEl && targetEl.closest ? targetEl.closest(".town-badge") : null;
-      if (townEl) {
-        const tname = townEl.dataset.town;
+    function pointInPolyLL(lon, lat, pts) {
+      let inside = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const xi = pts[i][0], yi = pts[i][1];
+        const xj = pts[j][0], yj = pts[j][1];
+        if (((yi > lat) !== (yj > lat)) && (lon < (xj - xi) * (lat - yi) / (yj - yi) + xi)) inside = !inside;
+      }
+      return inside;
+    }
+
+    function pickCellAt(mx, my) {
+      if (!state.layers.village && !state.layers.comm) return null;
+      const m = getMapMetrics();
+      const lon = tx2lon(m.cx + (mx - m.W / 2) / m.tileSz, m.zInt);
+      const lat = ty2lat(m.cy + (my - m.H / 2) / m.tileSz, m.zInt);
+      for (let i = 0; i < CELLS.length; i++) {
+        const c = CELLS[i];
+        if (c.k === 1 && !state.layers.village) continue;
+        if (c.k === 0 && !state.layers.comm) continue;
+        if (pointInPolyLL(lon, lat, c.p)) return c;
+      }
+      return null;
+    }
+
+    function handleMapTap(clientX, clientY, isTouch) {
+      const rect = mapVp.getBoundingClientRect();
+      const mx = clientX - rect.left, my = clientY - rect.top;
+      if (mx < 0 || my < 0 || mx > rect.width || my > rect.height) return;
+
+      const tname = pickBoxAt(visibleTownBoxes, mx, my, isTouch ? 6 : 2);
+      if (tname) {
         state.town = state.town === tname ? "all" : tname;
         state.cellId = "";
         document.getElementById("townFilter").value = state.town;
@@ -851,28 +892,23 @@
         renderList();
         return;
       }
-      const pinEl = targetEl && targetEl.closest ? targetEl.closest(".rental-marker") : null;
-      if (pinEl) {
-        state.selectedPoiId = pinEl.dataset.pid;
+      const nearPid = pickRentalPinAt(mx, my, isTouch ? 16 : 8.5);
+      if (nearPid) {
+        state.selectedPoiId = nearPid;
         drawMap();
         highlightTableSelection(false);
         return;
       }
-      const rect = mapVp.getBoundingClientRect();
-      const mx = clientX - rect.left, my = clientY - rect.top;
-      if (mx >= 0 && my >= 0 && mx <= rect.width && my <= rect.height) {
-        const nearPid = pickRentalPinAt(mx, my, isTouch ? 16 : 8.5);
-        if (nearPid) {
-          state.selectedPoiId = nearPid;
-          drawMap();
-          highlightTableSelection(false);
-          return;
-        }
+      const lblCid = pickBoxAt(visibleCommBoxes, mx, my, isTouch ? 5 : 2);
+      if (lblCid) {
+        state.cellId = state.cellId === lblCid ? "" : lblCid;
+        syncAreaBanner();
+        renderList();
+        return;
       }
-      const cellEl = targetEl && targetEl.closest ? targetEl.closest("[data-cid]") : null;
-      if (cellEl) {
-        const cid = cellEl.dataset.cid;
-        state.cellId = state.cellId === cid ? "" : cid;
+      const cell = pickCellAt(mx, my);
+      if (cell) {
+        state.cellId = state.cellId === cell.id ? "" : cell.id;
         syncAreaBanner();
         renderList();
       }
@@ -908,7 +944,6 @@
           lastY: t.clientY,
           startLon: mapView.lon,
           startLat: mapView.lat,
-          startTarget: ev.target,
           moved: false,
           pinched: false
         };
@@ -918,10 +953,10 @@
       }
     }, { passive: false });
 
-    mapVp.addEventListener("touchmove", ev => {
-      lastTouchTs = Date.now();
+    window.addEventListener("touchmove", ev => {
       if (!touchState) return;
-      ev.preventDefault();
+      lastTouchTs = Date.now();
+      if (ev.cancelable) ev.preventDefault();
       if (ev.touches.length >= 2) {
         if (touchState.mode !== "pinch") {
           touchState = initPinchState(ev.touches[0], ev.touches[1]);
@@ -958,9 +993,9 @@
       }
     }, { passive: false });
 
-    mapVp.addEventListener("touchend", ev => {
-      lastTouchTs = Date.now();
+    window.addEventListener("touchend", ev => {
       if (!touchState) return;
+      lastTouchTs = Date.now();
       if (ev.touches.length === 1) {
         const t = ev.touches[0];
         touchState = {
@@ -971,7 +1006,6 @@
           lastY: t.clientY,
           startLon: mapView.lon,
           startLat: mapView.lat,
-          startTarget: null,
           moved: true,
           pinched: true
         };
@@ -981,13 +1015,12 @@
         const st = touchState;
         touchState = null;
         if (!st.moved && !st.pinched) {
-          const hitEl = document.elementFromPoint(st.lastX, st.lastY) || st.startTarget;
-          handleMapTap(st.lastX, st.lastY, hitEl, true);
+          handleMapTap(st.lastX, st.lastY, true);
         }
       }
     });
 
-    mapVp.addEventListener("touchcancel", () => { touchState = null; });
+    window.addEventListener("touchcancel", () => { touchState = null; });
 
     mapVp.addEventListener("mousedown", ev => {
       if (Date.now() - lastTouchTs < 650) return;
@@ -996,16 +1029,42 @@
       mapVp.classList.add("dragging");
     });
     window.addEventListener("mousemove", ev => {
-      if (!dragState) return;
-      const dx = ev.clientX - dragState.startX;
-      const dy = ev.clientY - dragState.startY;
-      if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragState.moved = true;
-      if (dragState.moved) {
-        const m = getMapMetrics();
-        const cx0 = lon2tx(dragState.startLon, m.zInt);
-        const cy0 = lat2ty(dragState.startLat, m.zInt);
-        mapView.lon = tx2lon(cx0 - dx / m.tileSz, m.zInt);
-        mapView.lat = ty2lat(cy0 - dy / m.tileSz, m.zInt);
+      if (dragState) {
+        const dx = ev.clientX - dragState.startX;
+        const dy = ev.clientY - dragState.startY;
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragState.moved = true;
+        if (dragState.moved) {
+          const m = getMapMetrics();
+          const cx0 = lon2tx(dragState.startLon, m.zInt);
+          const cy0 = lat2ty(dragState.startLat, m.zInt);
+          mapView.lon = tx2lon(cx0 - dx / m.tileSz, m.zInt);
+          mapView.lat = ty2lat(cy0 - dy / m.tileSz, m.zInt);
+          drawMap();
+        }
+        return;
+      }
+      if (Date.now() - lastTouchTs < 650) return;
+      if (ev.target === mapVp) {
+        const rect = mapVp.getBoundingClientRect();
+        const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
+        const hitPinOrBadge = pickBoxAt(visibleTownBoxes, mx, my, 2) || pickRentalPinAt(mx, my, 8.5) || pickBoxAt(visibleCommBoxes, mx, my, 2);
+        if (hitPinOrBadge) {
+          mapVp.style.cursor = "pointer";
+          if (state.hoveredCellId) { state.hoveredCellId = ""; drawMap(); }
+          return;
+        }
+        const cell = pickCellAt(mx, my);
+        const nextHov = cell ? cell.id : "";
+        mapVp.style.cursor = cell ? "pointer" : "grab";
+        if (nextHov !== state.hoveredCellId) {
+          state.hoveredCellId = nextHov;
+          drawMap();
+        }
+      }
+    });
+    mapVp.addEventListener("mouseleave", () => {
+      if (state.hoveredCellId) {
+        state.hoveredCellId = "";
         drawMap();
       }
     });
@@ -1015,7 +1074,7 @@
       dragState = null;
       mapVp.classList.remove("dragging");
       if (!wasMoved) {
-        handleMapTap(ev.clientX, ev.clientY, ev.target, false);
+        handleMapTap(ev.clientX, ev.clientY, false);
       }
     });
 
