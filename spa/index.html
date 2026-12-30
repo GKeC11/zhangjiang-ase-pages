@@ -110,6 +110,7 @@
       border: 1.5px solid #2dd4bf; box-shadow: 0 6px 18px rgba(0,0,0,0.35);
       pointer-events: auto; z-index: 40;
     }
+    .map-Popup.flip-down { transform: translate(-50%, 14px); }
     .map-Popup a { color: #5eead4; text-decoration: underline; }
     .popup-close { position: absolute; top: 5px; right: 8px; color: #94a3b8; cursor: pointer; font-weight: 700; font-size: 14px; }
     .area-card {
@@ -129,6 +130,15 @@
       padding: 2px 8px; border-radius: 5px; font-size: 11px; border: 1px solid #cbd5e1; z-index: 25; pointer-events: none;
     }
     html.dark .map-attrib { background: rgba(15,23,42,0.88); color: #cbd5e1; border-color: #334155; }
+    @media (max-width: 640px) {
+      body { padding: 10px; }
+      .map-viewport { height: 420px; }
+      .map-viewport.tall { height: 600px; }
+      .map-Popup { min-width: 210px; max-width: calc(100% - 20px); }
+      .area-card { top: 8px; right: 8px; width: 245px; max-width: calc(100% - 16px); padding: 8px 10px; }
+      .mc-btn { width: 36px; height: 36px; font-size: 18px; }
+      .map-attrib { right: 54px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 10px; }
+    }
 
     /* Filters & Table */
     .tabs { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--border-soft); }
@@ -200,7 +210,7 @@
         <div>
           <h1>张江日月光（祖冲之路 2399 号总部）周边 20 公里 SPA · 足道 · 汤泉 · 推拿交互地图与全量筛选表</h1>
           <p class="subtitle">
-            中心点：日月光集团(上海)总部（祖冲之路 2399 号，POI <code>B0FFFTU2X4</code>；同步附金科路厂区直线距离） · 半径 ≤ 20.00 km · HTML 内 <strong>0 密钥</strong> · 更新日期：2026-12-29
+            中心点：日月光集团(上海)总部（祖冲之路 2399 号，POI <code>B0FFFTU2X4</code>；同步附金科路厂区直线距离） · 半径 ≤ 20.00 km · HTML 内 <strong>0 密钥</strong> · 更新日期：2026-12-30
           </p>
         </div>
         <div class="header-actions">
@@ -241,7 +251,7 @@
           </label>
           <span class="muted" style="font-size:11.5px;">（放大底图自动显示自然村宅与商圈道路）</span>
         </div>
-        <div class="muted">滚轮缩放 · 按住拖拽 · 点击村/居委格或镇徽章过滤下方表格</div>
+        <div class="muted">双指/滚轮缩放 · 单指/按住拖拽 · 点击村/居委格或镇徽章过滤下方表格</div>
       </div>
 
       <div class="map-viewport" id="mapViewport">
@@ -777,10 +787,13 @@
 
       if (selectedScreenPt) {
         const [sx, sy, sit] = selectedScreenPt;
+        const popHalfW = Math.min(162, Math.floor(m.W * 0.45));
+        const popX = Math.max(popHalfW + 10, Math.min(m.W - popHalfW - 10, sx));
+        const flipDown = sy < 165;
         const amapUrl = `https://uri.amap.com/marker?position=${encodeURIComponent(sit.loc)}&name=${encodeURIComponent(sit.name)}`;
         const costStr = sit.cost > 0 ? `参考人均 ¥${sit.cost}${sit.sc === 2 ? " (多为浴资)" : ""}` : "参考人均未标";
         const rateStr = sit.rating > 0 ? ` · 高德 ${sit.rating.toFixed(1)} 分` : "";
-        lblParts.push(`<div class="map-Popup" style="left:${sx.toFixed(1)}px;top:${sy.toFixed(1)}px;">
+        lblParts.push(`<div class="map-Popup${flipDown ? " flip-down" : ""}" style="left:${popX.toFixed(1)}px;top:${sy.toFixed(1)}px;">
           <span class="popup-close" id="closePopupBtn">×</span>
           <div style="font-weight:700;color:#5eead4;padding-right:14px;">${esc(sit.name)}</div>
           <div style="color:#cbd5e1;font-size:11px;margin-top:2px;">${esc(sit.cellAreaLabel || sit.area)} · ${esc(sit.address)}</div>
@@ -881,12 +894,12 @@
       }
     }
 
-    function pickPinAt(mx, my) {
+    function pickPinAt(mx, my, minHitR = 8.5) {
       if (!state.layers.pins) return null;
-      let best = null, bestD2 = 100;
+      let best = null, bestD2 = Infinity;
       for (let i = visiblePins.length - 1; i >= 0; i--) {
         const [px, py, r, it] = visiblePins[i];
-        const hitR = Math.max(8.5, r + 3.5);
+        const hitR = Math.max(minHitR, r + 3.5);
         const dx = mx - px, dy = my - py;
         const d2 = dx * dx + dy * dy;
         if (d2 <= hitR * hitR && d2 < bestD2) {
@@ -918,9 +931,171 @@
       return cell;
     }
 
+    const MIN_ZOOM = 10.2, MAX_ZOOM = 17.2;
     let dragState = null;
+    let touchState = null;
+    let lastTouchTs = 0;
+
+    function isMapControlTarget(el) {
+      return !!(el && el.closest && (el.closest(".map-controls") || el.closest(".area-card") || el.closest(".map-Popup")));
+    }
+
+    function handleMapTap(clientX, clientY, targetEl, isTouch) {
+      const townEl = targetEl && targetEl.closest ? targetEl.closest(".town-badge") : null;
+      if (townEl) {
+        const tname = townEl.dataset.town;
+        state.town = state.town === tname ? "all" : tname;
+        state.cellId = "";
+        state.limit = 100;
+        document.getElementById("townFilter").value = state.town;
+        syncAreaBanner();
+        renderList();
+        return;
+      }
+      const lblCellEl = targetEl && targetEl.closest ? targetEl.closest("[data-cid]") : null;
+      if (lblCellEl) {
+        const cid = lblCellEl.dataset.cid;
+        state.cellId = state.cellId === cid ? "" : cid;
+        state.limit = 100;
+        syncAreaBanner();
+        renderList();
+        return;
+      }
+
+      const rect = mapVp.getBoundingClientRect();
+      const mx = clientX - rect.left, my = clientY - rect.top;
+      if (mx < 0 || my < 0 || mx > rect.width || my > rect.height) return;
+
+      const pin = pickPinAt(mx, my, isTouch ? 16 : 8.5);
+      if (pin) {
+        state.selectedPoiId = pin.id;
+        drawMap();
+        highlightTableSelection(false);
+        return;
+      }
+      const cell = pickCellAt(mx, my);
+      if (cell) {
+        state.cellId = state.cellId === cell.id ? "" : cell.id;
+        state.limit = 100;
+        syncAreaBanner();
+        renderList();
+      }
+    }
+
+    function initPinchState(t0, t1) {
+      const rect = mapVp.getBoundingClientRect();
+      const midX = (t0.clientX + t1.clientX) / 2 - rect.left;
+      const midY = (t0.clientY + t1.clientY) / 2 - rect.top;
+      const dist = Math.max(8, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+      const m0 = getMapMetrics();
+      return {
+        mode: "pinch",
+        startDist: dist,
+        startZoom: mapView.zoom,
+        anchorLon: tx2lon(m0.cx + (midX - m0.W / 2) / m0.tileSz, m0.zInt),
+        anchorLat: ty2lat(m0.cy + (midY - m0.H / 2) / m0.tileSz, m0.zInt),
+        moved: true,
+        pinched: true
+      };
+    }
+
+    mapVp.addEventListener("touchstart", ev => {
+      lastTouchTs = Date.now();
+      if (isMapControlTarget(ev.target)) return;
+      if (ev.touches.length === 1) {
+        const t = ev.touches[0];
+        touchState = {
+          mode: "pan",
+          startX: t.clientX,
+          startY: t.clientY,
+          lastX: t.clientX,
+          lastY: t.clientY,
+          startLon: mapView.lon,
+          startLat: mapView.lat,
+          startTarget: ev.target,
+          moved: false,
+          pinched: false
+        };
+      } else if (ev.touches.length >= 2) {
+        ev.preventDefault();
+        touchState = initPinchState(ev.touches[0], ev.touches[1]);
+      }
+    }, { passive: false });
+
+    mapVp.addEventListener("touchmove", ev => {
+      lastTouchTs = Date.now();
+      if (!touchState) return;
+      ev.preventDefault();
+      if (ev.touches.length >= 2) {
+        if (touchState.mode !== "pinch") {
+          touchState = initPinchState(ev.touches[0], ev.touches[1]);
+        }
+        const t0 = ev.touches[0], t1 = ev.touches[1];
+        const rect = mapVp.getBoundingClientRect();
+        const midX = (t0.clientX + t1.clientX) / 2 - rect.left;
+        const midY = (t0.clientY + t1.clientY) / 2 - rect.top;
+        const dist = Math.max(8, Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY));
+        mapView.zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, touchState.startZoom + Math.log2(dist / touchState.startDist)));
+        const m1 = getMapMetrics();
+        const anchorTx1 = lon2tx(touchState.anchorLon, m1.zInt);
+        const anchorTy1 = lat2ty(touchState.anchorLat, m1.zInt);
+        mapView.lon = tx2lon(anchorTx1 - (midX - m1.W / 2) / m1.tileSz, m1.zInt);
+        mapView.lat = ty2lat(anchorTy1 - (midY - m1.H / 2) / m1.tileSz, m1.zInt);
+        drawMap();
+        return;
+      }
+      if (ev.touches.length === 1 && touchState.mode === "pan") {
+        const t = ev.touches[0];
+        touchState.lastX = t.clientX;
+        touchState.lastY = t.clientY;
+        const dx = t.clientX - touchState.startX;
+        const dy = t.clientY - touchState.startY;
+        if (!touchState.moved && Math.hypot(dx, dy) > 6) touchState.moved = true;
+        if (touchState.moved) {
+          const m = getMapMetrics();
+          const cx0 = lon2tx(touchState.startLon, m.zInt);
+          const cy0 = lat2ty(touchState.startLat, m.zInt);
+          mapView.lon = tx2lon(cx0 - dx / m.tileSz, m.zInt);
+          mapView.lat = ty2lat(cy0 - dy / m.tileSz, m.zInt);
+          drawMap();
+        }
+      }
+    }, { passive: false });
+
+    mapVp.addEventListener("touchend", ev => {
+      lastTouchTs = Date.now();
+      if (!touchState) return;
+      if (ev.touches.length === 1) {
+        const t = ev.touches[0];
+        touchState = {
+          mode: "pan",
+          startX: t.clientX,
+          startY: t.clientY,
+          lastX: t.clientX,
+          lastY: t.clientY,
+          startLon: mapView.lon,
+          startLat: mapView.lat,
+          startTarget: null,
+          moved: true,
+          pinched: true
+        };
+        return;
+      }
+      if (ev.touches.length === 0) {
+        const st = touchState;
+        touchState = null;
+        if (!st.moved && !st.pinched) {
+          const hitEl = document.elementFromPoint(st.lastX, st.lastY) || st.startTarget;
+          handleMapTap(st.lastX, st.lastY, hitEl, true);
+        }
+      }
+    });
+
+    mapVp.addEventListener("touchcancel", () => { touchState = null; });
+
     mapVp.addEventListener("mousedown", ev => {
-      if (ev.target.closest(".map-controls") || ev.target.closest(".area-card") || ev.target.closest(".map-Popup")) return;
+      if (Date.now() - lastTouchTs < 650) return;
+      if (isMapControlTarget(ev.target)) return;
       dragState = { startX: ev.clientX, startY: ev.clientY, startLon: mapView.lon, startLat: mapView.lat, moved: false };
       mapVp.classList.add("dragging");
     });
@@ -940,6 +1115,7 @@
         }
         return;
       }
+      if (Date.now() - lastTouchTs < 650) return;
       if (ev.target === mapCanvas) {
         const rect = mapVp.getBoundingClientRect();
         const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
@@ -972,46 +1148,7 @@
       dragState = null;
       mapVp.classList.remove("dragging");
       if (wasMoved) return;
-
-      const townEl = ev.target.closest(".town-badge");
-      if (townEl) {
-        const tname = townEl.dataset.town;
-        state.town = state.town === tname ? "all" : tname;
-        state.cellId = "";
-        state.limit = 100;
-        document.getElementById("townFilter").value = state.town;
-        syncAreaBanner();
-        renderList();
-        return;
-      }
-      const lblCellEl = ev.target.closest("[data-cid]");
-      if (lblCellEl) {
-        const cid = lblCellEl.dataset.cid;
-        state.cellId = state.cellId === cid ? "" : cid;
-        state.limit = 100;
-        syncAreaBanner();
-        renderList();
-        return;
-      }
-
-      const rect = mapVp.getBoundingClientRect();
-      const mx = ev.clientX - rect.left, my = ev.clientY - rect.top;
-      if (mx < 0 || my < 0 || mx > rect.width || my > rect.height) return;
-
-      const pin = pickPinAt(mx, my);
-      if (pin) {
-        state.selectedPoiId = pin.id;
-        drawMap();
-        highlightTableSelection(false);
-        return;
-      }
-      const cell = pickCellAt(mx, my);
-      if (cell) {
-        state.cellId = state.cellId === cell.id ? "" : cell.id;
-        state.limit = 100;
-        syncAreaBanner();
-        renderList();
-      }
+      handleMapTap(ev.clientX, ev.clientY, ev.target, false);
     });
 
     mapVp.addEventListener("wheel", ev => {
